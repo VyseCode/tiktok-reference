@@ -23,7 +23,7 @@ import { badRequest, forbidden, notFound } from "@/lib/errors";
 import { publish } from "@/lib/events";
 import { clampLimit, cursorFilter, decodeCursor, nextCursorOf } from "@/lib/pagination";
 import { mediaAdapter } from "@/lib/adapters/media";
-import { extractHashtags, type createVideoSchema } from "./schemas";
+import { extractHashtags, matchesKeywordFilter, MAX_STITCH_SEGMENT_SEC, type createVideoSchema } from "./schemas";
 import { engagementScore, reasonsFor, scoreForViewer, type ViewerSignals } from "./ranking";
 import { commentDTO, videoDTO, type VideoHydration } from "./serialize";
 import { followingSet } from "./users-service";
@@ -52,11 +52,20 @@ async function hydrateVideos(
   const authorIds = [...new Set(videos.map((v) => String(v.authorId)))];
   const soundIds = [...new Set(videos.map((v) => String(v.soundId)))];
   const duetIds = videos.filter((v) => v.duetWithId).map((v) => String(v.duetWithId));
-  const [authors, sounds, duets] = await Promise.all([
+  const stitchIds = videos.filter((v) => v.stitchWithId).map((v) => String(v.stitchWithId));
+  const sourceIds = [...new Set([...duetIds, ...stitchIds])];
+  const [authors, sounds, sources] = await Promise.all([
     User.find({ _id: { $in: authorIds } }).select(USER_FIELDS).lean<LeanUser[]>(),
     Sound.find({ _id: { $in: soundIds } }).select(SOUND_FIELDS).lean<LeanSound[]>(),
-    duetIds.length ? Video.find({ _id: { $in: duetIds } }).select("authorId hueA hueB pattern glyph").lean<LeanVideo[]>() : Promise.resolve([] as LeanVideo[]),
+    sourceIds.length ? Video.find({ _id: { $in: sourceIds } }).select("authorId hueA hueB pattern glyph").lean<LeanVideo[]>() : Promise.resolve([] as LeanVideo[]),
   ]);
+  // Source authors (duet/stitch) may not be among the page authors — fetch them too.
+  const knownAuthorIds = new Set(authors.map((a) => String(a._id)));
+  const missingSourceAuthorIds = [...new Set(sources.map((s) => String(s.authorId)))].filter((id) => !knownAuthorIds.has(id));
+  if (missingSourceAuthorIds.length) {
+    const extra = await User.find({ _id: { $in: missingSourceAuthorIds } }).select(USER_FIELDS).lean<LeanUser[]>();
+    authors.push(...extra);
+  }
   const authorById = new Map(authors.map((a) => [String(a._id), a]));
   // Privacy: a private creator's videos are visible only to themselves.
   const visible = videos.filter((v) => {
@@ -67,7 +76,7 @@ async function hydrateVideos(
     return hydrateVideos(visible, viewerId, signals);
   }
   const soundById = new Map(sounds.map((s) => [String(s._id), s]));
-  const duetById = new Map(duets.map((d) => [String(d._id), d]));
+  const duetById = new Map(sources.map((d) => [String(d._id), d]));
 
   let liked = new Set<string>();
   let saved = new Set<string>();
@@ -90,6 +99,8 @@ async function hydrateVideos(
     if (!author || !sound) throw notFound("Video data unavailable.");
     const duetVideo = v.duetWithId ? duetById.get(String(v.duetWithId)) : undefined;
     const duetAuthor = duetVideo ? authorById.get(String(duetVideo.authorId)) : undefined;
+    const stitchVideo = v.stitchWithId ? duetById.get(String(v.stitchWithId)) : undefined;
+    const stitchAuthor = stitchVideo ? authorById.get(String(stitchVideo.authorId)) : undefined;
     const hydration: VideoHydration = {
       author,
       sound,
@@ -112,6 +123,7 @@ async function hydrateVideos(
         signals,
       ),
       duetSource: duetVideo && duetAuthor ? { video: duetVideo, author: duetAuthor } : null,
+      stitchSource: stitchVideo && stitchAuthor ? { video: stitchVideo, author: stitchAuthor } : null,
     };
     return videoDTO(v, hydration);
   });
@@ -237,6 +249,29 @@ export async function createVideo(
       throw badRequest("This creator does not allow duets.");
     }
   }
+  let stitchSource: LeanVideo | null = null;
+  if (input.isStitch) {
+    if (!input.stitchWithId) throw badRequest("Stitch needs a source video.");
+    if (input.stitchStartSec === undefined || input.stitchEndSec === undefined) {
+      throw badRequest("Stitch needs a segment (stitchStartSec and stitchEndSec).");
+    }
+    stitchSource = await Video.findById(input.stitchWithId).lean<LeanVideo | null>();
+    if (!stitchSource) throw badRequest("Stitch source not found.");
+    const sourceAuthor = await User.findById(stitchSource.authorId).select("allowStitch isPrivate").lean();
+    // allowStitch defaults true; legacy rows seeded before the field existed read as undefined.
+    if (!sourceAuthor || sourceAuthor.isPrivate || sourceAuthor.allowStitch === false) {
+      throw badRequest("This creator does not allow stitches.");
+    }
+    const start = input.stitchStartSec;
+    const end = input.stitchEndSec;
+    if (!(end > start)) throw badRequest("Stitch segment must be non-empty (end after start).");
+    if (end - start > MAX_STITCH_SEGMENT_SEC) {
+      throw badRequest(`Stitch segment may be at most ${MAX_STITCH_SEGMENT_SEC} seconds.`);
+    }
+    if (start < 0 || end > stitchSource.durationSec) {
+      throw badRequest("Stitch segment is outside the source video.");
+    }
+  }
   const media = mediaAdapter.create({
     hueA: input.hueA,
     hueB: input.hueB,
@@ -257,6 +292,10 @@ export async function createVideo(
     glyph: media.glyph,
     isDuet: input.isDuet,
     duetWithId: input.isDuet ? input.duetWithId : null,
+    isStitch: input.isStitch,
+    stitchWithId: input.isStitch ? input.stitchWithId : null,
+    stitchStartSec: input.isStitch ? input.stitchStartSec : null,
+    stitchEndSec: input.isStitch ? input.stitchEndSec : null,
     engagementScore: 1,
   });
   await Sound.updateOne({ _id: input.soundId }, { $inc: { usageCount: 1 } });
@@ -268,6 +307,16 @@ export async function createVideo(
       type: "duet",
       videoId: created._id,
       message: `${me?.displayName ?? "Someone"} dueted your video.`,
+    });
+  }
+  if (input.isStitch && stitchSource && String(stitchSource.authorId) !== authorId) {
+    const me = await User.findById(authorId).select("displayName").lean();
+    await Notification.create({
+      userId: stitchSource.authorId,
+      actorId: authorId,
+      type: "stitch",
+      videoId: created._id,
+      message: `${me?.displayName ?? "Someone"} stitched your video.`,
     });
   }
   publish({
@@ -430,13 +479,31 @@ export async function listComments(
   limitRaw: string | null,
 ): Promise<{ comments: CommentDTO[]; meta: PageMeta }> {
   await connectDB();
-  await loadVisibleVideo(videoId, viewerId);
+  const video = await loadVisibleVideo(videoId, viewerId);
+  const isOwner = viewerId !== null && String(video.authorId) === viewerId;
   const limit = clampLimit(limitRaw, 20, 50);
   const cursor = decodeCursor(cursorRaw);
-  const filter: Record<string, unknown> = { videoId, parentId: null, ...cursorFilter(cursor) };
+  // Held comments are visible only to the video owner (review queue) and to
+  // their own author. Everyone else sees visible comments only.
+  const statusFilter: Record<string, unknown> = isOwner
+    ? {}
+    : viewerId
+      ? { $or: [{ status: "visible" }, { status: "held", authorId: viewerId }] }
+      : { status: "visible" };
+  const filter: Record<string, unknown> = { videoId, parentId: null, ...statusFilter, ...cursorFilter(cursor) };
   const rows = await Comment.find(filter).sort({ createdAt: -1, _id: -1 }).limit(limit + 1).lean<LeanComment[]>();
   const nextCursor = nextCursorOf(rows, limit);
   const page = rows.slice(0, limit);
+  // Pinned comment floats to the top of the first page (it is always visible).
+  if (!cursor) {
+    const pinned = await Comment.findOne({ videoId, parentId: null, isPinned: true, status: "visible" })
+      .lean<LeanComment | null>();
+    if (pinned && !page.some((c) => String(c._id) === String(pinned._id))) {
+      page.unshift(pinned);
+    } else if (pinned) {
+      page.sort((a, b) => (String(a._id) === String(pinned._id) ? -1 : String(b._id) === String(pinned._id) ? 1 : 0));
+    }
+  }
   return { comments: await hydrateComments(page, viewerId), meta: { nextCursor, limit } };
 }
 
@@ -446,7 +513,7 @@ async function hydrateComments(
 ): Promise<CommentDTO[]> {
   if (tops.length === 0) return [];
   const topIds = tops.map((c) => String(c._id));
-  const replies = await Comment.find({ parentId: { $in: topIds } })
+  const replies = await Comment.find({ parentId: { $in: topIds }, status: "visible" })
     .sort({ createdAt: 1, _id: 1 })
     .limit(500)
     .lean<LeanComment[]>();
@@ -486,7 +553,7 @@ export async function createComment(
 ): Promise<CommentDTO> {
   await connectDB();
   const video = await loadVisibleVideo(videoId, meId);
-  const author = await User.findById(video.authorId).select("allowComments notifyComments").lean();
+  const author = await User.findById(video.authorId).select("allowComments notifyComments commentFilterKeywords").lean();
   if (!author?.allowComments && String(video.authorId) !== meId) {
     throw forbidden("Comments are turned off for this video.");
   }
@@ -494,13 +561,27 @@ export async function createComment(
     const parent = await Comment.findOne({ _id: parentId, videoId }).select("_id").lean();
     if (!parent) throw badRequest("Reply target not found on this video.");
   }
-  const created = await Comment.create({ videoId, authorId: meId, parentId, body });
-  await Video.updateOne({ _id: videoId }, { $inc: { commentCount: 1 } });
-  await recomputeScore(videoId);
+  // Keyword moderation: a comment matching the video owner's filter keywords
+  // is held for review (invisible publicly, excluded from commentCount) unless
+  // the commenter is the owner themselves.
+  const keywords = author?.commentFilterKeywords ?? [];
+  const held = String(video.authorId) !== meId && matchesKeywordFilter(body, keywords);
+  const created = await Comment.create({
+    videoId,
+    authorId: meId,
+    parentId,
+    body,
+    status: held ? "held" : "visible",
+    heldReason: held ? "Matched a filter keyword" : null,
+  });
+  if (!held) {
+    await Video.updateOne({ _id: videoId }, { $inc: { commentCount: 1 } });
+    await recomputeScore(videoId);
+  }
 
   const me = await User.findById(meId).select("displayName username").lean();
   const notifications: Array<Record<string, unknown>> = [];
-  if (String(video.authorId) !== meId && author?.notifyComments) {
+  if (!held && String(video.authorId) !== meId && author?.notifyComments) {
     notifications.push({
       userId: video.authorId,
       actorId: meId,
@@ -511,7 +592,7 @@ export async function createComment(
     });
   }
   const mentions = [...new Set((body.match(/@([a-z0-9_.]{2,24})/gi) ?? []).map((m) => m.slice(1).toLowerCase()))];
-  if (mentions.length > 0 && author?.notifyComments) {
+  if (!held && mentions.length > 0 && author?.notifyComments) {
     const mentioned = await User.find({ username: { $in: mentions }, _id: { $ne: meId } }).select("_id").lean();
     for (const u of mentioned) {
       if (String(u._id) === String(video.authorId)) continue;
@@ -530,6 +611,55 @@ export async function createComment(
 
   const hydrated = await hydrateComments([created.toObject() as CommentDoc & { _id: unknown }], meId);
   return hydrated[0];
+}
+
+/** Load a comment and enforce video-owner-only moderation (ownership hiding). */
+async function loadOwnedComment(meId: string, commentId: string): Promise<LeanComment> {
+  const comment = await Comment.findById(commentId).lean<LeanComment | null>();
+  if (!comment) throw notFound("Comment not found.");
+  const video = await Video.findById(comment.videoId).select("authorId").lean();
+  if (!video || String(video.authorId) !== meId) throw notFound("Comment not found.");
+  return comment;
+}
+
+export async function pinComment(meId: string, commentId: string): Promise<CommentDTO> {
+  await connectDB();
+  const comment = await loadOwnedComment(meId, commentId);
+  if (comment.parentId) throw badRequest("Only top-level comments can be pinned.");
+  if (comment.status === "held") throw badRequest("Approve this comment before pinning it.");
+  // At most one pinned top-level comment per video: unpin the previous one.
+  await Comment.updateMany({ videoId: comment.videoId, isPinned: true }, { $set: { isPinned: false } });
+  await Comment.updateOne({ _id: commentId }, { $set: { isPinned: true } });
+  publish({ type: "comment.pinned", entity: { id: commentId, videoId: String(comment.videoId) }, version: 1 });
+  const updated = await Comment.findById(commentId).lean<LeanComment | null>();
+  if (!updated) throw notFound("Comment not found.");
+  const [dto] = await hydrateComments([updated], meId);
+  return dto;
+}
+
+export async function unpinComment(meId: string, commentId: string): Promise<CommentDTO> {
+  await connectDB();
+  const comment = await loadOwnedComment(meId, commentId);
+  await Comment.updateOne({ _id: commentId }, { $set: { isPinned: false } });
+  publish({ type: "comment.unpinned", entity: { id: commentId, videoId: String(comment.videoId) }, version: 1 });
+  const updated = await Comment.findById(commentId).lean<LeanComment | null>();
+  if (!updated) throw notFound("Comment not found.");
+  const [dto] = await hydrateComments([updated], meId);
+  return dto;
+}
+
+export async function approveComment(meId: string, commentId: string): Promise<CommentDTO> {
+  await connectDB();
+  const comment = await loadOwnedComment(meId, commentId);
+  if (comment.status !== "held") throw badRequest("This comment is not awaiting review.");
+  await Comment.updateOne({ _id: commentId }, { $set: { status: "visible", heldReason: null } });
+  await Video.updateOne({ _id: comment.videoId }, { $inc: { commentCount: 1 } });
+  await recomputeScore(String(comment.videoId));
+  publish({ type: "comment.approved", entity: { id: commentId, videoId: String(comment.videoId) }, version: 1 });
+  const updated = await Comment.findById(commentId).lean<LeanComment | null>();
+  if (!updated) throw notFound("Comment not found.");
+  const [dto] = await hydrateComments([updated], meId);
+  return dto;
 }
 
 export async function toggleCommentLike(
@@ -563,11 +693,12 @@ export async function deleteComment(meId: string, commentId: string): Promise<vo
   const isAuthor = String(comment.authorId) === meId;
   const isVideoOwner = video ? String(video.authorId) === meId : false;
   if (!isAuthor && !isVideoOwner) throw notFound("Comment not found.");
-  const replies = await Comment.countDocuments({ parentId: commentId });
+  const replies = await Comment.countDocuments({ parentId: commentId, status: "visible" });
+  const selfCount = comment.status === "held" ? 0 : 1;
   await Comment.deleteOne({ _id: commentId });
   await Comment.deleteMany({ parentId: commentId });
   await CommentLike.deleteMany({ commentId });
-  await Video.updateOne({ _id: comment.videoId }, { $inc: { commentCount: -(1 + replies) } });
+  await Video.updateOne({ _id: comment.videoId }, { $inc: { commentCount: -(selfCount + replies) } });
   publish({ type: "comment.deleted", entity: { id: commentId }, version: 1 });
 }
 

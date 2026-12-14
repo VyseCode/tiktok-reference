@@ -32,6 +32,9 @@ export const loginSchema = z
   })
   .strict();
 
+/** Max length (seconds) of the source segment a stitch may borrow. */
+export const MAX_STITCH_SEGMENT_SEC = 15;
+
 export const createVideoSchema = z
   .object({
     caption: z.string().trim().min(1, "Caption is required.").max(2200),
@@ -43,10 +46,28 @@ export const createVideoSchema = z
     glyph: z.string().trim().max(4).default("♪"),
     isDuet: z.boolean().default(false),
     duetWithId: objectId.optional(),
+    isStitch: z.boolean().default(false),
+    stitchWithId: objectId.optional(),
+    stitchStartSec: z.number().min(0).max(600).optional(),
+    stitchEndSec: z.number().min(0).max(600).optional(),
     clientMutationId: z.string().max(80).optional(),
   })
   .strict()
-  .refine((v) => !v.isDuet || Boolean(v.duetWithId), { message: "Duet needs a source video.", path: ["duetWithId"] });
+  .refine((v) => !v.isDuet || Boolean(v.duetWithId), { message: "Duet needs a source video.", path: ["duetWithId"] })
+  .refine((v) => !(v.isDuet && v.isStitch), { message: "A video cannot be both a duet and a stitch.", path: ["isStitch"] })
+  .refine((v) => !v.isStitch || Boolean(v.stitchWithId), { message: "Stitch needs a source video.", path: ["stitchWithId"] })
+  .refine((v) => !v.isStitch || (v.stitchStartSec !== undefined && v.stitchEndSec !== undefined), {
+    message: "Stitch needs a segment (stitchStartSec and stitchEndSec).",
+    path: ["stitchStartSec"],
+  })
+  .refine((v) => !v.isStitch || v.stitchEndSec! > v.stitchStartSec!, {
+    message: "Stitch segment must be non-empty (end after start).",
+    path: ["stitchEndSec"],
+  })
+  .refine((v) => !v.isStitch || v.stitchEndSec! - v.stitchStartSec! <= MAX_STITCH_SEGMENT_SEC, {
+    message: `Stitch segment may be at most ${MAX_STITCH_SEGMENT_SEC} seconds.`,
+    path: ["stitchEndSec"],
+  });
 
 export const createCommentSchema = z
   .object({
@@ -70,12 +91,37 @@ export const settingsPatchSchema = z
     isPrivate: z.boolean().optional(),
     allowComments: z.boolean().optional(),
     allowDuet: z.boolean().optional(),
+    allowStitch: z.boolean().optional(),
+    commentFilterKeywords: z
+      .array(z.string().trim().min(1).max(30))
+      .max(20, "At most 20 filter keywords.")
+      .optional(),
     notifyLikes: z.boolean().optional(),
     notifyComments: z.boolean().optional(),
     notifyFollows: z.boolean().optional(),
   })
   .strict()
   .refine((v) => Object.keys(v).length > 0, { message: "Nothing to update." });
+
+/** Normalize a keyword list: trim, lowercase, drop empties, dedupe, cap at 20. */
+export function normalizeKeywords(keywords: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of keywords) {
+    const k = raw.trim().toLowerCase();
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(k);
+  }
+  return out.slice(0, 20);
+}
+
+/** True when `body` contains any keyword (case-insensitive substring match). */
+export function matchesKeywordFilter(body: string, keywords: string[]): boolean {
+  if (keywords.length === 0) return false;
+  const haystack = body.toLowerCase();
+  return keywords.some((k) => k.trim() && haystack.includes(k.trim().toLowerCase()));
+}
 
 export const markReadSchema = z
   .object({
