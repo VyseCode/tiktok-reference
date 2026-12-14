@@ -69,6 +69,9 @@ export const api = {
     post<{ comment: CommentDTO }>(`/api/videos/${videoId}/comments`, { body, parentId: parentId ?? null }),
   likeComment: (id: string) => post<{ liked: boolean; likeCount: number }>(`/api/comments/${id}/like`),
   deleteComment: (id: string) => request<{ deleted: boolean }>(`/api/comments/${id}`, { method: "DELETE" }),
+  pinComment: (id: string) => post<{ comment: CommentDTO }>(`/api/comments/${id}/pin`),
+  unpinComment: (id: string) => post<{ comment: CommentDTO }>(`/api/comments/${id}/unpin`),
+  approveComment: (id: string) => post<{ comment: CommentDTO }>(`/api/comments/${id}/approve`),
   user: (username: string) => request<{ user: PublicUser }>(`/api/users/${encodeURIComponent(username)}`),
   userVideos: (username: string, cursor?: string | null) =>
     requestWithMeta<{ videos: VideoDTO[] }>(`/api/users/${encodeURIComponent(username)}/videos?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
@@ -100,9 +103,10 @@ export const api = {
     post<{ updated: number; unreadCount: number }>("/api/notifications/read", input),
   updateProfile: (patch: Record<string, unknown>) =>
     request<{ user: PublicUser }>("/api/me/profile", { method: "PATCH", body: JSON.stringify(patch) }),
-  settings: () => request<{ settings: Record<string, boolean> }>("/api/me/settings"),
+  settings: () =>
+    request<{ settings: Record<string, boolean> & { commentFilterKeywords?: string[] } }>("/api/me/settings"),
   updateSettings: (patch: Record<string, unknown>) =>
-    request<{ settings: Record<string, boolean> }>("/api/me/settings", { method: "PATCH", body: JSON.stringify(patch) }),
+    request<{ settings: Record<string, boolean> & { commentFilterKeywords?: string[] } }>("/api/me/settings", { method: "PATCH", body: JSON.stringify(patch) }),
   liked: (cursor?: string | null) =>
     requestWithMeta<{ videos: VideoDTO[] }>(`/api/me/liked?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
   saved: (cursor?: string | null) =>
