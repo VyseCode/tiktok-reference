@@ -31,6 +31,7 @@ export function VideoGridTile({
         <PlayIcon size={12} /> {formatCount(video.viewCount)}
       </span>
       {video.isDuet ? <span className="absolute right-2 top-2"><Badge tone="muted">Duet</Badge></span> : null}
+      {video.isStitch ? <span className="absolute right-2 top-2"><Badge tone="muted">Stitch</Badge></span> : null}
       {progressLabel ? (
         <span className="absolute inset-x-0 bottom-0 bg-black/55 px-2 py-1 text-[11px] font-semibold text-white">{progressLabel}</span>
       ) : null}
@@ -594,6 +595,7 @@ const NOTIF_ICON: Record<string, string> = {
   share: "shared your video.",
   mention: "mentioned you.",
   duet: "dueted your video.",
+  stitch: "stitched your video.",
 };
 
 export function NotificationsView({
@@ -705,11 +707,18 @@ export function SettingsView({
   const [bio, setBio] = useState(me.bio);
   const [avatarHue, setAvatarHue] = useState(me.avatarHue);
   const [settings, setSettings] = useState<Record<string, boolean>>({});
+  const [keywords, setKeywords] = useState<string[]>([]);
+  const [keywordDraft, setKeywordDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.settings().then((d) => setSettings(d.settings)).catch(() => {});
+    api.settings()
+      .then((d) => {
+        setSettings(d.settings);
+        setKeywords(d.settings.commentFilterKeywords ?? []);
+      })
+      .catch(() => {});
   }, []);
 
   const saveProfile = async (e: React.FormEvent) => {
@@ -736,6 +745,29 @@ export function SettingsView({
       setSettings((s) => ({ ...s, [key]: !value }));
       toast("Could not update setting.");
     }
+  };
+
+  const saveKeywords = async (next: string[]) => {
+    const prev = keywords;
+    setKeywords(next);
+    try {
+      const d = await api.updateSettings({ commentFilterKeywords: next });
+      setKeywords(d.settings.commentFilterKeywords ?? next);
+      toast("Comment filter updated.");
+    } catch (e) {
+      setKeywords(prev);
+      toast(e instanceof ClientApiError ? e.message : "Could not update comment filter.");
+    }
+  };
+
+  const addKeyword = () => {
+    const k = keywordDraft.trim().toLowerCase();
+    if (!k) return;
+    if (k.length > 30) return toast("Keywords are at most 30 characters.");
+    if (keywords.includes(k)) return setKeywordDraft("");
+    if (keywords.length >= 20) return toast("At most 20 filter keywords.");
+    setKeywordDraft("");
+    void saveKeywords([...keywords, k]);
   };
 
   return (
@@ -776,6 +808,47 @@ export function SettingsView({
           <Switch label="Private account" checked={Boolean(settings.isPrivate)} onChange={(v) => void toggle("isPrivate", v)} />
           <Switch label="Allow comments on my videos" checked={Boolean(settings.allowComments)} onChange={(v) => void toggle("allowComments", v)} />
           <Switch label="Allow others to duet my videos" checked={Boolean(settings.allowDuet)} onChange={(v) => void toggle("allowDuet", v)} />
+          <Switch label="Allow others to stitch my videos" checked={settings.allowStitch !== false} onChange={(v) => void toggle("allowStitch", v)} />
+        </section>
+
+        <section className="mt-6 rounded-lg bg-bg-panel p-5" aria-label="Comment moderation settings">
+          <h2 className="mb-1 text-base font-bold">Comment moderation</h2>
+          <p className="mb-3 text-sm text-text-muted">
+            Comments containing these keywords are held for your review instead of appearing publicly.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {keywords.map((k) => (
+              <span key={k} className="flex items-center gap-1.5 rounded-full bg-bg-card px-3 py-1 text-sm font-semibold">
+                {k}
+                <button
+                  aria-label={`Remove keyword ${k}`}
+                  className="text-text-muted transition hover:text-danger"
+                  onClick={() => void saveKeywords(keywords.filter((x) => x !== k))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            {keywords.length === 0 ? <span className="text-sm text-text-muted">No keywords yet.</span> : null}
+          </div>
+          <form
+            className="mt-3 flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              addKeyword();
+            }}
+          >
+            <label className="sr-only" htmlFor="kw-input">Add filter keyword</label>
+            <input
+              id="kw-input"
+              value={keywordDraft}
+              onChange={(e) => setKeywordDraft(e.target.value)}
+              placeholder="e.g. spamword"
+              maxLength={30}
+              className="h-10 flex-1 rounded-[4px] border border-border-subtle bg-bg-card px-3 text-sm focus:border-accent focus:outline-none"
+            />
+            <Button type="submit" size="sm" className="h-10">Add</Button>
+          </form>
         </section>
 
         <section className="mt-6 rounded-lg bg-bg-panel p-5" aria-label="Notification settings">
