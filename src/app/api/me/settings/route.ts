@@ -10,10 +10,16 @@ export async function GET() {
     const session = await requireUser();
     await connectDB();
     const user = await User.findById(session.userId)
-      .select("isPrivate allowComments allowDuet notifyLikes notifyComments notifyFollows")
+      .select("isPrivate allowComments allowDuet allowStitch commentFilterKeywords notifyLikes notifyComments notifyFollows")
       .lean();
     if (!user) return ok({ settings: null });
-    return ok({ settings: user });
+    return ok({
+      settings: {
+        ...user,
+        allowStitch: user.allowStitch ?? true,
+        commentFilterKeywords: user.commentFilterKeywords ?? [],
+      },
+    });
   } catch (error) {
     return handleError(error);
   }

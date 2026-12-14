@@ -43,6 +43,7 @@ export type VideoHydration = {
   watchProgressSec: number;
   reasons: VideoReason[];
   duetSource?: { video: LeanVideo; author: LeanUser } | null;
+  stitchSource?: { video: LeanVideo; author: LeanUser } | null;
 };
 
 export function videoDTO(v: LeanVideo, h: VideoHydration): VideoDTO {
@@ -64,6 +65,19 @@ export function videoDTO(v: LeanVideo, h: VideoHydration): VideoDTO {
           pattern: h.duetSource.video.pattern ?? "waves",
           glyph: h.duetSource.video.glyph ?? "♪",
           authorUsername: h.duetSource.author.username,
+        }
+      : null,
+    isStitch: Boolean(v.isStitch),
+    stitchWith: h.stitchSource
+      ? {
+          id: String(h.stitchSource.video._id),
+          hueA: h.stitchSource.video.hueA ?? 340,
+          hueB: h.stitchSource.video.hueB ?? 200,
+          pattern: h.stitchSource.video.pattern ?? "waves",
+          glyph: h.stitchSource.video.glyph ?? "♪",
+          authorUsername: h.stitchSource.author.username,
+          startSec: v.stitchStartSec ?? 0,
+          endSec: v.stitchEndSec ?? 0,
         }
       : null,
     isLive: Boolean(v.isLive),
@@ -94,6 +108,8 @@ export function commentDTO(
     body: c.body,
     likeCount: c.likeCount ?? 0,
     likedByMe: opts.likedByMe,
+    isPinned: Boolean(c.isPinned),
+    status: c.status === "held" ? "held" : "visible",
     createdAt: c.createdAt instanceof Date ? c.createdAt.toISOString() : String(c.createdAt),
     author: publicUser(author, { selfId: opts.selfId ?? null }),
     replies: opts.replies,

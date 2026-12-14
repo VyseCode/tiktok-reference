@@ -34,6 +34,17 @@ export type VideoDTO = {
   glyph: string;
   isDuet: boolean;
   duetWith: { id: string; hueA: number; hueB: number; pattern: string; glyph: string; authorUsername: string } | null;
+  isStitch: boolean;
+  stitchWith: {
+    id: string;
+    hueA: number;
+    hueB: number;
+    pattern: string;
+    glyph: string;
+    authorUsername: string;
+    startSec: number;
+    endSec: number;
+  } | null;
   isLive: boolean;
   liveViewers: number;
   viewCount: number;
@@ -56,6 +67,8 @@ export type CommentDTO = {
   body: string;
   likeCount: number;
   likedByMe: boolean;
+  isPinned: boolean;
+  status: "visible" | "held";
   createdAt: string;
   author: PublicUser;
   replies: CommentDTO[];
