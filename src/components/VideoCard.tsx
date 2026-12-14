@@ -30,6 +30,7 @@ export type VideoCardActions = {
   onOpenSound: (soundId: string) => void;
   onHashtag: (tag: string) => void;
   onDuet: (v: VideoDTO) => void;
+  onStitch: (v: VideoDTO) => void;
   onDelete: (v: VideoDTO) => void;
   onWatch: (videoId: string, progressSec: number, completed: boolean) => void;
   requireAuth: () => void;
@@ -139,6 +140,16 @@ export function VideoCard({
                 ? { hueA: video.duetWith.hueA, hueB: video.duetWith.hueB, pattern: video.duetWith.pattern, glyph: video.duetWith.glyph }
                 : null
             }
+            stitchSpec={
+              video.isStitch && video.stitchWith
+                ? {
+                    source: { hueA: video.stitchWith.hueA, hueB: video.stitchWith.hueB, pattern: video.stitchWith.pattern, glyph: video.stitchWith.glyph },
+                    startSec: video.stitchWith.startSec,
+                    endSec: video.stitchWith.endSec,
+                    sourceLabel: `@${video.stitchWith.authorUsername}`,
+                  }
+                : null
+            }
             durationSec={video.durationSec}
             playing={isActive}
             muted={muted}
@@ -191,6 +202,12 @@ export function VideoCard({
             {video.isDuet && video.duetWith ? (
               <p className="text-xs text-white/75">
                 Duet with <button className="font-semibold hover:underline" onClick={() => actions.onOpenProfile(video.duetWith!.authorUsername)}>@{video.duetWith.authorUsername}</button>
+              </p>
+            ) : null}
+            {video.isStitch && video.stitchWith ? (
+              <p className="text-xs text-white/75">
+                Stitched from <button className="font-semibold hover:underline" onClick={() => actions.onOpenProfile(video.stitchWith!.authorUsername)}>@{video.stitchWith.authorUsername}</button>
+                <span className="text-white/55"> · {video.stitchWith.startSec}s–{video.stitchWith.endSec}s</span>
               </p>
             ) : null}
           </div>
@@ -287,6 +304,9 @@ export function VideoCard({
               <div className="absolute bottom-12 right-0 z-20 w-44 overflow-hidden rounded-lg bg-bg-panel py-1 shadow-xl" role="menu">
                 <button role="menuitem" className="block w-full px-4 py-2.5 text-left text-sm hover:bg-bg-hover" onClick={() => { setMenuOpen(false); actions.onDuet(video); }}>
                   Duet this
+                </button>
+                <button role="menuitem" className="block w-full px-4 py-2.5 text-left text-sm hover:bg-bg-hover" onClick={() => { setMenuOpen(false); actions.onStitch(video); }}>
+                  Stitch this
                 </button>
                 <button role="menuitem" className="block w-full px-4 py-2.5 text-left text-sm hover:bg-bg-hover" onClick={() => { setMenuOpen(false); actions.onOpenSound(video.sound.id); }}>
                   View sound page

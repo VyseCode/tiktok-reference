@@ -94,12 +94,14 @@ export function UploadModal({
   open,
   onClose,
   duetSource,
+  stitchSource,
   onPublished,
   toast,
 }: {
   open: boolean;
   onClose: () => void;
   duetSource: VideoDTO | null;
+  stitchSource?: VideoDTO | null;
   onPublished: (video: VideoDTO) => void;
   toast: (msg: string) => void;
 }) {
@@ -111,6 +113,8 @@ export function UploadModal({
   const [hueB, setHueB] = useState(200);
   const [pattern, setPattern] = useState<(typeof PATTERNS)[number]>("waves");
   const [glyph, setGlyph] = useState("♪");
+  const [stitchStart, setStitchStart] = useState(0);
+  const [stitchEnd, setStitchEnd] = useState(5);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -127,12 +131,26 @@ export function UploadModal({
       }, 0);
       return () => window.clearTimeout(timer);
     }
-  }, [open, duetSource]);
+    if (stitchSource) {
+      const timer = window.setTimeout(() => {
+        setCaption(`Stitched from @${stitchSource.author.username} — continuing the story #stitch`);
+        setSoundId(stitchSource.sound.id);
+        setStitchStart(0);
+        setStitchEnd(Math.min(5, stitchSource.durationSec));
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [open, duetSource, stitchSource]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     if (!soundId) return setError("Pick a sound first.");
+    if (stitchSource) {
+      if (!(stitchEnd > stitchStart)) return setError("Stitch segment must be non-empty (end after start).");
+      if (stitchEnd - stitchStart > 15) return setError("Stitch segment may be at most 15 seconds.");
+      if (stitchEnd > stitchSource.durationSec) return setError("Stitch segment is outside the source video.");
+    }
     setBusy(true);
     try {
       const d = await api.createVideo({
@@ -145,10 +163,14 @@ export function UploadModal({
         glyph,
         isDuet: Boolean(duetSource),
         ...(duetSource ? { duetWithId: duetSource.id } : {}),
+        isStitch: Boolean(stitchSource),
+        ...(stitchSource
+          ? { stitchWithId: stitchSource.id, stitchStartSec: stitchStart, stitchEndSec: stitchEnd }
+          : {}),
         clientMutationId: `cm-${Date.now()}`,
       });
       onPublished(d.video);
-      toast(duetSource ? "Duet published." : "Video published.");
+      toast(duetSource ? "Duet published." : stitchSource ? "Stitch published." : "Video published.");
       setCaption("");
       onClose();
     } catch (err) {
@@ -159,7 +181,7 @@ export function UploadModal({
   };
 
   return (
-    <Modal open={open} onClose={onClose} title={duetSource ? "Create a duet" : "Upload a simulated video"} wide>
+    <Modal open={open} onClose={onClose} title={duetSource ? "Create a duet" : stitchSource ? "Create a stitch" : "Upload a simulated video"} wide>
       <p className="mb-4 rounded-[4px] bg-bg-card px-3 py-2 text-xs text-text-muted">
         Pulse videos are simulated: pick a gradient scene and it animates as the “footage”. No real video is uploaded.
       </p>
@@ -220,6 +242,45 @@ export function UploadModal({
             </div>
           </div>
 
+          {stitchSource ? (
+            <div className="flex flex-col gap-2 rounded-[4px] border border-border-subtle bg-bg-card p-3">
+              <span className="text-sm font-semibold">
+                Stitch segment from @{stitchSource.author.username} ({stitchSource.durationSec}s video)
+              </span>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="up-stitch-start" className="text-xs font-semibold text-text-secondary">Start: {stitchStart}s</label>
+                  <input
+                    id="up-stitch-start"
+                    type="range"
+                    min={0}
+                    max={stitchSource.durationSec}
+                    step={1}
+                    value={stitchStart}
+                    onChange={(e) => setStitchStart(Math.min(Number(e.target.value), Math.max(0, stitchEnd - 1)))}
+                    className="accent-[#fe2c55]"
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="up-stitch-end" className="text-xs font-semibold text-text-secondary">End: {stitchEnd}s</label>
+                  <input
+                    id="up-stitch-end"
+                    type="range"
+                    min={0}
+                    max={stitchSource.durationSec}
+                    step={1}
+                    value={stitchEnd}
+                    onChange={(e) => setStitchEnd(Math.max(Number(e.target.value), stitchStart + 1))}
+                    className="accent-[#25f4ee]"
+                  />
+                </div>
+              </div>
+              <p className="text-xs text-text-muted">
+                Plays {stitchEnd - stitchStart}s of the original, then your gradient. Max segment 15s.
+              </p>
+            </div>
+          ) : null}
+
           <div className="flex flex-col gap-1.5">
             <span className="text-sm font-semibold">Center glyph</span>
             <div className="flex gap-2">
@@ -241,14 +302,23 @@ export function UploadModal({
             <p role="alert" className="rounded-[4px] bg-danger/15 px-3 py-2 text-sm text-danger">{error}</p>
           ) : null}
           <Button type="submit" size="lg" loading={busy} disabled={!caption.trim()}>
-            {duetSource ? "Publish duet" : "Publish"}
+            {duetSource ? "Publish duet" : stitchSource ? "Publish stitch" : "Publish"}
           </Button>
         </div>
 
         <div className="flex flex-col gap-2">
           <span className="text-sm font-semibold">Live preview</span>
           <div className="aspect-[9/16] w-full overflow-hidden rounded-lg">
-            {duetSource ? (
+            {stitchSource ? (
+              <div className="flex h-full flex-col">
+                <div className="h-[38%]">
+                  <GradientPane spec={{ hueA: stitchSource.hueA, hueB: stitchSource.hueB, pattern: stitchSource.pattern, glyph: stitchSource.glyph }} playing label={`@${stitchSource.author.username} ${stitchStart}–${stitchEnd}s`} />
+                </div>
+                <div className="h-[62%] border-t-2 border-white/70">
+                  <GradientPane spec={{ hueA, hueB, pattern, glyph }} playing label="You" />
+                </div>
+              </div>
+            ) : duetSource ? (
               <div className="flex h-full">
                 <div className="h-full flex-1"><GradientPane spec={{ hueA, hueB, pattern, glyph }} playing label="You" /></div>
                 <div className="h-full flex-1 border-l-2 border-white/70">
@@ -259,7 +329,9 @@ export function UploadModal({
               <GradientPane spec={{ hueA, hueB, pattern, glyph }} playing />
             )}
           </div>
-          <p className="text-xs text-text-muted">Simulated playback · {duration}s loop</p>
+          <p className="text-xs text-text-muted">
+            {stitchSource ? `Simulated playback · original segment first, then your ${duration}s` : `Simulated playback · ${duration}s loop`}
+          </p>
         </div>
       </form>
     </Modal>

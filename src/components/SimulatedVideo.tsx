@@ -54,9 +54,20 @@ export function GradientPane({ spec, playing, label }: { spec: GradientSpec; pla
   );
 }
 
+export type StitchSpec = {
+  /** Source gradient shown first, for the borrowed segment. */
+  source: GradientSpec;
+  /** Segment of the source video, in seconds. */
+  startSec: number;
+  endSec: number;
+  /** Label for the source pane, e.g. "@nova.moves". */
+  sourceLabel?: string;
+};
+
 export function SimulatedVideo({
   spec,
   duetSpec,
+  stitchSpec,
   durationSec,
   playing,
   muted,
@@ -68,6 +79,7 @@ export function SimulatedVideo({
 }: {
   spec: GradientSpec;
   duetSpec?: GradientSpec | null;
+  stitchSpec?: StitchSpec | null;
   durationSec: number;
   playing: boolean;
   muted: boolean;
@@ -123,6 +135,9 @@ export function SimulatedVideo({
 
   const pct = Math.min(100, (elapsed / Math.max(durationSec, 1)) * 100);
   const resumePct = startAtSec > 0 ? Math.min(100, (startAtSec / Math.max(durationSec, 1)) * 100) : 0;
+  // Stitch: the source segment plays first, then this creator's gradient.
+  const stitchLen = stitchSpec ? Math.max(0, stitchSpec.endSec - stitchSpec.startSec) : 0;
+  const inStitchSegment = Boolean(stitchSpec) && elapsed < stitchLen;
 
   return (
     <div
@@ -138,7 +153,13 @@ export function SimulatedVideo({
         }
       }}
     >
-      {duetSpec ? (
+      {stitchSpec ? (
+        inStitchSegment ? (
+          <GradientPane spec={stitchSpec.source} playing={playing} label={stitchSpec.sourceLabel ?? "Original"} />
+        ) : (
+          <GradientPane spec={spec} playing={playing} label="This creator" />
+        )
+      ) : duetSpec ? (
         <div className="flex h-full w-full">
           <div className="relative h-full flex-1">
             <GradientPane spec={spec} playing={playing} label="This creator" />
@@ -173,6 +194,13 @@ export function SimulatedVideo({
       <div className="absolute inset-x-0 bottom-0 h-1.5 bg-white/20" aria-hidden="true">
         {resumePct > 0 ? (
           <div className="absolute inset-y-0 left-0 bg-white/45" style={{ width: `${resumePct}%` }} />
+        ) : null}
+        {stitchSpec && stitchLen > 0 ? (
+          <div
+            className="absolute inset-y-0 bg-white/70"
+            style={{ left: 0, width: `${Math.min(100, (stitchLen / Math.max(durationSec, 1)) * 100)}%` }}
+            title="Stitched segment"
+          />
         ) : null}
         <div className="absolute inset-y-0 left-0 bg-accent" style={{ width: `${pct}%` }} />
       </div>
