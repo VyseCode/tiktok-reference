@@ -7,7 +7,7 @@ import { publish } from "@/lib/events";
 import { clampLimit, cursorFilter, decodeCursor, nextCursorOf } from "@/lib/pagination";
 import { publicUser } from "./serialize";
 import type { PublicUser } from "./types";
-import type { profilePatchSchema, settingsPatchSchema } from "./schemas";
+import { normalizeKeywords, type profilePatchSchema, type settingsPatchSchema } from "./schemas";
 import { z } from "zod";
 
 type LeanUser = UserDoc & { _id: unknown };
@@ -113,16 +113,22 @@ export async function updateProfile(
 export async function updateSettings(
   meId: string,
   patch: z.infer<typeof settingsPatchSchema>,
-): Promise<Record<string, boolean>> {
+): Promise<Record<string, unknown>> {
   await connectDB();
-  const updated = await User.findByIdAndUpdate(meId, { $set: patch }, { new: true })
-    .select("isPrivate allowComments allowDuet notifyLikes notifyComments notifyFollows")
+  const toSet: Record<string, unknown> = { ...patch };
+  if (patch.commentFilterKeywords !== undefined) {
+    toSet.commentFilterKeywords = normalizeKeywords(patch.commentFilterKeywords);
+  }
+  const updated = await User.findByIdAndUpdate(meId, { $set: toSet }, { new: true })
+    .select("isPrivate allowComments allowDuet allowStitch commentFilterKeywords notifyLikes notifyComments notifyFollows")
     .lean();
   if (!updated) throw notFound("User not found.");
   return {
     isPrivate: updated.isPrivate,
     allowComments: updated.allowComments,
     allowDuet: updated.allowDuet,
+    allowStitch: updated.allowStitch ?? true,
+    commentFilterKeywords: updated.commentFilterKeywords ?? [],
     notifyLikes: updated.notifyLikes,
     notifyComments: updated.notifyComments,
     notifyFollows: updated.notifyFollows,
