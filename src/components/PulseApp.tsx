@@ -46,6 +46,7 @@ export function PulseApp() {
   const [authOpen, setAuthOpen] = useState(false);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [duetSource, setDuetSource] = useState<VideoDTO | null>(null);
+  const [stitchSource, setStitchSource] = useState<VideoDTO | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [commentVideo, setCommentVideo] = useState<VideoDTO | null>(null);
   const [followList, setFollowList] = useState<{ username: string; kind: "followers" | "following" } | null>(null);
@@ -219,7 +220,14 @@ export function PulseApp() {
     onHashtag: (tag) => navigate("search", tag),
     onDuet: (v) => {
       if (!me) return requireAuth();
+      setStitchSource(null);
       setDuetSource(v);
+      setUploadOpen(true);
+    },
+    onStitch: (v) => {
+      if (!me) return requireAuth();
+      setDuetSource(null);
+      setStitchSource(v);
       setUploadOpen(true);
     },
     onDelete: (v) => {
@@ -319,7 +327,7 @@ export function PulseApp() {
           window.setTimeout(() => document.getElementById("search-input")?.focus(), 50);
           break;
         case "u":
-          if (me) { setDuetSource(null); setUploadOpen(true); } else requireAuth();
+          if (me) { setDuetSource(null); setStitchSource(null); setUploadOpen(true); } else requireAuth();
           break;
         case "f":
           if (current) document.querySelector(`[data-video-id="${current.id}"]`)?.requestFullscreen?.().catch(() => {});
@@ -422,7 +430,7 @@ export function PulseApp() {
                     : "Publish the first simulated video to get the feed rolling."}
                 </p>
                 {me ? (
-                  <Button onClick={() => { setDuetSource(null); setUploadOpen(true); }}>Upload a video</Button>
+                  <Button onClick={() => { setDuetSource(null); setStitchSource(null); setUploadOpen(true); }}>Upload a video</Button>
                 ) : (
                   <Button onClick={requireAuth}>Log in</Button>
                 )}
@@ -526,7 +534,7 @@ export function PulseApp() {
             <SearchIcon size={22} /> Discover
           </button>
           <button
-            onClick={() => (me ? (setDuetSource(null), setUploadOpen(true)) : requireAuth())}
+            onClick={() => (me ? (setDuetSource(null), setStitchSource(null), setUploadOpen(true)) : requireAuth())}
             aria-label="Upload"
             className="flex h-9 w-12 items-center justify-center rounded-lg bg-accent text-white"
           >
@@ -547,7 +555,7 @@ export function PulseApp() {
 
       {/* desktop upload FAB */}
       <button
-        onClick={() => (me ? (setDuetSource(null), setUploadOpen(true)) : requireAuth())}
+        onClick={() => (me ? (setDuetSource(null), setStitchSource(null), setUploadOpen(true)) : requireAuth())}
         aria-label="Upload a video"
         className="fixed bottom-6 right-6 z-30 hidden h-14 w-14 items-center justify-center rounded-full bg-accent text-white shadow-xl transition hover:brightness-110 active:scale-95 md:flex"
       >
@@ -579,8 +587,9 @@ export function PulseApp() {
       />
       <UploadModal
         open={uploadOpen}
-        onClose={() => { setUploadOpen(false); setDuetSource(null); }}
+        onClose={() => { setUploadOpen(false); setDuetSource(null); setStitchSource(null); }}
         duetSource={duetSource}
+        stitchSource={stitchSource}
         onPublished={(video) => {
           setVideos((prev) => [video, ...prev.filter((x) => x.id !== video.id)]);
           setActiveIndex(0);

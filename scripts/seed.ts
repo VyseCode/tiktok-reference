@@ -281,6 +281,44 @@ async function main() {
     });
   }
 
+  // Stitches (2): creators continuing earlier videos sequentially
+  const stitchSpecs = [
+    { idx: 0, source: 0, creator: 1, start: 2, end: 9 },
+    { idx: 1, source: 7, creator: 4, start: 0, end: 6 },
+  ];
+  for (const s of stitchSpecs) {
+    const creator = CREATORS[s.creator];
+    const sourceId = videoBySeed.get(`video:${s.source}`)!;
+    const seedKey = `video:stitch:${s.idx}`;
+    await upsertBySeedKey(Video as never, seedKey, {
+      seedKey,
+      authorId: userIds.get(creator.username)!,
+      caption: `Continuing this story — my turn #stitch ${CAPTIONS[s.source].caption.slice(0, 50)}`,
+      hashtags: ["stitch"],
+      soundId: soundIds[s.idx % soundIds.length],
+      durationSec: 18,
+      hueA: creator.hue,
+      hueB: (creator.hue + 120) % 360,
+      pattern: "waves",
+      glyph: "✦",
+      isDuet: false,
+      duetWithId: null,
+      isStitch: true,
+      stitchWithId: sourceId,
+      stitchStartSec: s.start,
+      stitchEndSec: s.end,
+      isLive: false,
+      liveViewers: 0,
+      viewCount: int(8000, 120000),
+      likeCount: int(600, 12000),
+      commentCount: int(15, 400),
+      shareCount: int(8, 500),
+      saveCount: int(30, 900),
+      engagementScore: 11.5,
+      createdAt: new Date(now - int(1, 4) * 86_400_000),
+    });
+  }
+
   // Live rooms (4)
   const liveCreators = [0, 4, 12, 13];
   for (let i = 0; i < liveCreators.length; i++) {
@@ -393,6 +431,12 @@ async function main() {
     }
   }
 
+  // Pin the first seeded comment on video 0 (creator-curated demo)
+  const firstComment = await Comment.findOne({ seedKey: "comment:0" }).select("_id videoId").lean();
+  if (firstComment) {
+    await Comment.updateOne({ _id: firstComment._id }, { $set: { isPinned: true, status: "visible" } });
+  }
+
   // Notifications for nova (like/comment/follow/mention/duet)
   const notifSpecs = [
     { type: "like", actor: "kai.cooks", video: 0, message: "Kai Tanaka liked your video." },
@@ -400,6 +444,7 @@ async function main() {
     { type: "follow", actor: "leo.loops", video: null, message: "Leo Fischer followed you." },
     { type: "mention", actor: "mia.makes", video: 2, message: "Mia Chen mentioned you." },
     { type: "duet", actor: "aria.art", video: 3, message: "Aria Novak dueted your video." },
+    { type: "stitch", actor: "kai.cooks", video: 0, message: "Kai Tanaka stitched your video." },
     { type: "share", actor: "sam.skates", video: 4, message: "Sam Ortiz shared your video." },
   ];
   for (let i = 0; i < notifSpecs.length; i++) {

@@ -6,6 +6,8 @@ import {
   extractHashtags,
   loginSchema,
   markReadSchema,
+  matchesKeywordFilter,
+  normalizeKeywords,
   profilePatchSchema,
   registerSchema,
   settingsPatchSchema,
@@ -13,7 +15,7 @@ import {
 import { engagementScore, reasonsFor, scoreForViewer, soundUsageSeries, type RankableVideo, type ViewerSignals } from "../src/lib/domain/ranking";
 import { encodeCursor, decodeCursor, clampLimit, clampPage } from "../src/lib/pagination";
 import { escapeRegex, sanitizeQuery } from "../src/lib/search";
-import { publicUser, soundDTO, videoDTO } from "../src/lib/domain/serialize";
+import { commentDTO, publicUser, soundDTO, videoDTO } from "../src/lib/domain/serialize";
 
 const oid = "64b64c2f4f1a2b3c4d5e6f70";
 const oid2 = "64b64c2f4f1a2b3c4d5e6f71";
@@ -64,6 +66,36 @@ describe("schemas", () => {
     assert.throws(() => createVideoSchema.parse(base));
     const ok = createVideoSchema.parse({ ...base, duetWithId: oid2 });
     assert.equal(ok.isDuet, true);
+  });
+  it("createVideo stitch requires source and a valid segment", () => {
+    const base = { caption: "hi", soundId: oid, durationSec: 15, hueA: 10, hueB: 20, pattern: "waves" as const, glyph: "♪", isStitch: true };
+    assert.throws(() => createVideoSchema.parse(base)); // no source
+    assert.throws(() => createVideoSchema.parse({ ...base, stitchWithId: oid2 })); // no segment
+    assert.throws(() => createVideoSchema.parse({ ...base, stitchWithId: oid2, stitchStartSec: 5, stitchEndSec: 5 })); // empty
+    assert.throws(() => createVideoSchema.parse({ ...base, stitchWithId: oid2, stitchStartSec: 5, stitchEndSec: 4 })); // reversed
+    assert.throws(() => createVideoSchema.parse({ ...base, stitchWithId: oid2, stitchStartSec: 0, stitchEndSec: 16 })); // >15s
+    const ok = createVideoSchema.parse({ ...base, stitchWithId: oid2, stitchStartSec: 2, stitchEndSec: 9 });
+    assert.equal(ok.isStitch, true);
+    assert.equal(ok.stitchStartSec, 2);
+  });
+  it("createVideo rejects duet+stitch together", () => {
+    const base = {
+      caption: "hi", soundId: oid, durationSec: 15, hueA: 10, hueB: 20, pattern: "waves" as const, glyph: "♪",
+      isDuet: true, duetWithId: oid2, isStitch: true, stitchWithId: oid2, stitchStartSec: 0, stitchEndSec: 5,
+    };
+    assert.throws(() => createVideoSchema.parse(base));
+  });
+  it("settings accepts allowStitch and commentFilterKeywords with bounds", () => {
+    assert.equal(settingsPatchSchema.parse({ allowStitch: false }).allowStitch, false);
+    assert.deepEqual(settingsPatchSchema.parse({ commentFilterKeywords: ["spam"] }).commentFilterKeywords, ["spam"]);
+    assert.throws(() => settingsPatchSchema.parse({ commentFilterKeywords: Array(21).fill("x") }));
+    assert.throws(() => settingsPatchSchema.parse({ commentFilterKeywords: ["x".repeat(31)] }));
+  });
+  it("keyword matching is case-insensitive substring; normalize dedupes", () => {
+    assert.equal(matchesKeywordFilter("This is SPAMMY stuff", ["spam"]), true);
+    assert.equal(matchesKeywordFilter("totally fine comment", ["spam"]), false);
+    assert.equal(matchesKeywordFilter("anything", []), false);
+    assert.deepEqual(normalizeKeywords([" Spam ", "spam", "", "EGGS"]), ["spam", "eggs"]);
   });
   it("createVideo rejects out-of-range duration and hue", () => {
     const base = { caption: "hi", soundId: oid, durationSec: 15, hueA: 10, hueB: 20, pattern: "waves" as const, glyph: "♪", isDuet: false };
@@ -220,6 +252,10 @@ describe("serialization", () => {
         glyph: "♪",
         isDuet: false,
         duetWithId: null,
+        isStitch: false,
+        stitchWithId: null,
+        stitchStartSec: null,
+        stitchEndSec: null,
         isLive: false,
         liveViewers: 0,
         viewCount: 100,
@@ -238,11 +274,85 @@ describe("serialization", () => {
         watchProgressSec: 7,
         reasons: [{ kind: "hashtag", label: "Because you liked #dance" }],
         duetSource: null,
+        stitchSource: null,
       },
     );
+    assert.equal(dto.isStitch, false);
+    assert.equal(dto.stitchWith, null);
     assert.equal(dto.likedByMe, true);
     assert.equal(dto.watchProgressSec, 7);
     assert.equal(dto.reasons[0].kind, "hashtag");
     assert.ok(!JSON.stringify(dto).includes("should-never-leak"));
+  });
+
+  it("videoDTO carries stitch attribution and segment", () => {
+    const dto = videoDTO(
+      {
+        _id: oid,
+        caption: "stitched",
+        hashtags: ["stitch"],
+        durationSec: 20,
+        hueA: 1,
+        hueB: 2,
+        pattern: "waves",
+        glyph: "♪",
+        isDuet: false,
+        duetWithId: null,
+        isStitch: true,
+        stitchWithId: oid2,
+        stitchStartSec: 3,
+        stitchEndSec: 10,
+        isLive: false,
+        liveViewers: 0,
+        viewCount: 1,
+        likeCount: 0,
+        commentCount: 0,
+        shareCount: 0,
+        saveCount: 0,
+        engagementScore: 1,
+        createdAt: new Date(),
+      } as never,
+      {
+        author: user,
+        sound: { _id: oid2, title: "T", artist: "A", durationSec: 30, hue: 10, usageCount: 1 } as never,
+        likedByMe: false,
+        savedByMe: false,
+        watchProgressSec: 0,
+        reasons: [],
+        duetSource: null,
+        stitchSource: {
+          video: { _id: oid2, hueA: 100, hueB: 200, pattern: "grid", glyph: "✦" } as never,
+          author: { ...(user as unknown as Record<string, unknown>), username: "kai.cooks" } as never,
+        },
+      },
+    );
+    assert.equal(dto.isStitch, true);
+    assert.equal(dto.stitchWith?.authorUsername, "kai.cooks");
+    assert.equal(dto.stitchWith?.startSec, 3);
+    assert.equal(dto.stitchWith?.endSec, 10);
+  });
+
+  it("commentDTO carries pin and status", () => {
+    const dto = commentDTO(
+      {
+        _id: oid,
+        body: "pinned one",
+        likeCount: 5,
+        isPinned: true,
+        status: "visible",
+        createdAt: new Date(),
+      } as never,
+      user,
+      { likedByMe: false, replies: [], selfId: oid2 },
+    );
+    assert.equal(dto.isPinned, true);
+    assert.equal(dto.status, "visible");
+    const held = commentDTO(
+      { _id: oid2, body: "held one", likeCount: 0, isPinned: false, status: "held", createdAt: new Date() } as never,
+      user,
+      { likedByMe: false, replies: [], selfId: oid },
+    );
+    assert.equal(held.status, "held");
+    assert.equal(held.isPinned, false);
   });
 });
